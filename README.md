@@ -1,53 +1,97 @@
 # Universal Unity Assembly Dumper
 
-**Version:** 1.0.5
+**Version:** 1.1.0
+
+Decompile and extract **any** Unity game: Mono or IL2CPP, loose files or
+packed in containers.
 
 ## What it does
 
-- Lets you browse to a Unity game root folder, GameName_Data folder, or Managed folder.
-- Finds Managed\Assembly-CSharp.dll automatically.
-- Auto-fills the dump folder name from the game name.
-  Example: Monsterpatch_Data becomes Monsterpatch_Dumps.
-- Lets you rename the dump folder before running.
-- Writes the output to C:\<DumpFolderName>.
-- Can create:
-  - Assembly-CSharp_FULL_CS
-  - Assembly-CSharp_FULL_IL
-  - Assembly-CSharp_TYPES.txt
-- Dump options use custom toggle controls so they can be clicked on/off.
-- Before each run, the app removes only its known old output folders/files from that dump folder so stale results do not look like a newly selected dump.
+- Browse to a Unity game root, `GameName_Data` folder, `Managed` folder,
+  or a folder containing containers. The backend is auto-detected
+  (Mono vs IL2CPP, metadata version, container count) and shown in the
+  status line.
+- **Mono games:** decompile `Assembly-CSharp.dll` to a C# project, IL
+  dump, and/or type list via ilspycmd.
+- **IL2CPP games** (`GameAssembly.dll` + `global-metadata.dat`):
+  - *IL2CPP dump* runs Il2CppDumper: `dump.cs`, `DummyDll\`, `script.json`.
+    The C#/IL/type options then decompile the DummyDll automatically.
+  - *Cpp2IL recovered IL* runs Cpp2IL `dll_il_recovery` for DLLs with
+    reconstructed method bodies (best option for Unity 2023/6, where
+    upstream Il2CppDumper's support ends at 2022.2).
+- **Asset export** (embedded Python + UnityPy, no install needed):
+  - Unpacks containers first: **CriWare `.cpk`** (native parser incl.
+    CRILAYLA decompression and masked @UTF tables), `.apk`/`.xapk`/
+    `.apks`/`.aab`/`.obb`/`.ipa`/`.zip`, tar-family, and `.7z`/`.rar`
+    when 7-Zip is on PATH. Nested containers (xapk → apk) unpack too.
+  - Loads every `.assets`/`.bundle`/`.unity3d`/`level*` file, optionally
+    narrowed by the **bundle filter** regex (e.g. `unit|agumon`).
+  - Exports textures/sprites (PNG), audio, text, meshes (OBJ),
+    MonoBehaviour/Material/AnimationClip JSON, raw fallback for stripped
+    type trees, plus `asset_index.jsonl` and `detection.json`.
+  - **Skinned GLB models** (`Assets\Models\*.glb`): skeleton hierarchy,
+    bone weights, inverse-bind matrices, submesh materials with embedded
+    main textures, and legacy AnimationClip position/rotation/scale
+    curves. Humanoid muscle clips and compressed rotation curves are
+    reported as warnings, not faked — use AssetRipper for those.
+- **AssetRipper export:** runs AssetRipper headless (loopback HTTP) and
+  exports primary content. Best fidelity for scenes/prefabs/humanoid
+  animation.
+- External tools (Il2CppDumper, Cpp2IL, AssetRipper) are downloaded on
+  first use from their official GitHub releases into
+  `%LOCALAPPDATA%\UniversalUnityAssemblyDumper\tools`, or reused if
+  already there, beside the exe under `tools\`, or on PATH. They run as
+  separate processes; AssetRipper is GPL-3.0, Il2CppDumper is MIT.
+- Output goes to `C:\<DumpFolderName>` (auto-filled, renamable). Old
+  outputs from previous runs are cleaned so stale results can't pose as
+  new ones.
+
 <img width="885" height="630" alt="image" src="https://github.com/user-attachments/assets/c1e44436-d64b-4735-8f86-0d523c3f14a3" />
 
-## Requirement
+## Requirements
 
-- ilspycmd must be installed.
-
-## Easy install/update
-
-- Run Install_or_Update_ilspycmd.bat.
-
-## Manual install
-
-```text
-dotnet tool install --global ilspycmd
-```
-
-## Manual update
-
-```text
-dotnet tool update --global ilspycmd
-```
+- ilspycmd for C#/IL/type dumps (`Install_or_Update_ilspycmd.bat`, or
+  `dotnet tool install --global ilspycmd`). Asset-only and IL2CPP
+  dump.cs export do not need it.
+- Internet on first use of Il2CppDumper/Cpp2IL/AssetRipper (download),
+  unless you pre-place them in the tools folder.
+- 7-Zip on PATH only for `.7z`/`.rar` containers.
 
 ## Build the single EXE
 
-- Run Build_SingleExe.bat on Windows.
-- The final EXE will be copied to:
-  dist\UniversalUnityAssemblyDumper.exe
+Run `Build_SingleExe.bat` on Windows with the .NET 10 SDK and internet
+access. It downloads portable Python 3.12, installs UnityPy + pygltflib,
+embeds the runtime and the `extractor\` package, and publishes
+`dist\UniversalUnityAssemblyDumper.exe`. Move only that EXE wherever
+desired; the asset runtime unpacks to a temp folder per run.
 
-## Notes
+## Command-line asset export
 
-- This is for Unity games that have the usual GameName_Data\Managed\Assembly-CSharp.dll layout.
-- Non-Unity games, IL2CPP-only games, or games without Assembly-CSharp.dll will not dump with this specific tool.
+The embedded exporter also runs standalone:
+
+```text
+python export_assets.py <game-or-bundle> <output> [--filter REGEX]
+                        [--types Texture2D,Mesh] [--no-glb]
+                        [--no-containers] [--detect-only]
+```
+
+## Honest limits
+
+- Encrypted/protected metadata or custom-encrypted bundles will fail in
+  every backend tool; the log says which stage failed.
+- ITOC-only CPK archives (no named TOC) are not extracted yet.
+- GLB export covers legacy/generic animation curves; humanoid muscle
+  clips, blend shapes, and Animator graphs need AssetRipper.
+- Cpp2IL recovered IL is approximate and can be invalid in places;
+  ILSpy tolerates it better than dnSpy.
+
+## Tests
+
+`python tests/test_extractor.py` — synthetic CPK/CRILAYLA, detection,
+container traversal guard, and skinned GLB tests; no game files needed.
+
+
+## History
 
 ## Fix notes for 1.0.1
 

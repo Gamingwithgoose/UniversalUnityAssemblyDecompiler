@@ -1,5 +1,9 @@
 using System.IO.Compression;
 using System.Diagnostics;
+using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Text.Json;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Text;
@@ -28,6 +32,10 @@ public sealed class MainForm : Form
     private readonly ToggleOption _dumpIl = new();
     private readonly ToggleOption _dumpTypes = new();
     private readonly ToggleOption _dumpAssets = new();
+    private readonly ToggleOption _dumpIl2Cpp = new();
+    private readonly ToggleOption _dumpCpp2Il = new();
+    private readonly ToggleOption _dumpAssetRipper = new();
+    private readonly TextBox _filterText = new();
     private readonly Button _runButton = new();
     private readonly Button _openOutputButton = new();
     private readonly Label _statusLabel = new();
@@ -41,8 +49,8 @@ public sealed class MainForm : Form
     {
         Text = "Universal Unity Assembly Dumper";
         Width = 900;
-        Height = 700;
-        MinimumSize = new Size(820, 620);
+        Height = 780;
+        MinimumSize = new Size(820, 700);
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Palette.Window;
         ForeColor = Palette.Text;
@@ -151,7 +159,7 @@ public sealed class MainForm : Form
             Left = 18,
             Top = 358,
             Width = ClientSize.Width - 36,
-            Height = 112,
+            Height = 186,
             Anchor = AnchorStyles.Left | AnchorStyles.Top | AnchorStyles.Right,
             BackColor = Palette.Panel
         };
@@ -173,16 +181,36 @@ public sealed class MainForm : Form
         StyleCheckBox(_dumpTypes);
 
         _dumpAssets.SetBounds(18, 74, 220, 30);
-        _dumpAssets.Text = "Export Unity assets";
+        _dumpAssets.Text = "Export assets + GLB models";
         _dumpAssets.Checked = false;
         StyleCheckBox(_dumpAssets);
 
-        _runButton.SetBounds(optionsPanel.Width - 246, 74, 110, 30);
+        _dumpIl2Cpp.SetBounds(250, 74, 210, 30);
+        _dumpIl2Cpp.Text = "IL2CPP dump (dump.cs)";
+        _dumpIl2Cpp.Checked = false;
+        StyleCheckBox(_dumpIl2Cpp);
+
+        _dumpCpp2Il.SetBounds(472, 74, 190, 30);
+        _dumpCpp2Il.Text = "Cpp2IL recovered IL";
+        _dumpCpp2Il.Checked = false;
+        StyleCheckBox(_dumpCpp2Il);
+
+        _dumpAssetRipper.SetBounds(18, 110, 220, 30);
+        _dumpAssetRipper.Text = "AssetRipper export";
+        _dumpAssetRipper.Checked = false;
+        StyleCheckBox(_dumpAssetRipper);
+
+        var filterLabel = MakeLabel("Bundle filter (regex, optional):", 250, 114, 210, 22, Palette.Muted);
+        _filterText.SetBounds(462, 110, 200, 28);
+        _filterText.PlaceholderText = "e.g. unit|agumon";
+        StyleTextBox(_filterText);
+
+        _runButton.SetBounds(optionsPanel.Width - 246, 146, 110, 30);
         _runButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         _runButton.Text = "Start Dump";
         StyleButton(_runButton, true);
 
-        _openOutputButton.SetBounds(optionsPanel.Width - 126, 74, 110, 30);
+        _openOutputButton.SetBounds(optionsPanel.Width - 126, 146, 110, 30);
         _openOutputButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         _openOutputButton.Text = "Open Folder";
         _openOutputButton.Enabled = false;
@@ -190,13 +218,15 @@ public sealed class MainForm : Form
 
         optionsPanel.Controls.AddRange(new Control[]
         {
-            optionsLabel, _dumpCs, _dumpIl, _dumpTypes, _dumpAssets, _runButton, _openOutputButton
+            optionsLabel, _dumpCs, _dumpIl, _dumpTypes, _dumpAssets,
+            _dumpIl2Cpp, _dumpCpp2Il, _dumpAssetRipper, filterLabel, _filterText,
+            _runButton, _openOutputButton
         });
 
-        var logLabel = MakeLabel("Log", 18, 486, 120, 22, Palette.Text);
+        var logLabel = MakeLabel("Log", 18, 560, 120, 22, Palette.Text);
         logLabel.Anchor = AnchorStyles.Left | AnchorStyles.Top;
 
-        _logText.SetBounds(18, 512, ClientSize.Width - 36, ClientSize.Height - 530);
+        _logText.SetBounds(18, 586, ClientSize.Width - 36, ClientSize.Height - 604);
         _logText.Anchor = AnchorStyles.Left | AnchorStyles.Top | AnchorStyles.Right | AnchorStyles.Bottom;
         _logText.Multiline = true;
         _logText.ReadOnly = true;
@@ -377,16 +407,23 @@ public sealed class MainForm : Form
             return;
         }
 
-        var resolved = ResolveUnityAssembly(selectedPath);
-        if (resolved == null)
+        var game = DetectGame(selectedPath);
+        if (game.Backend == "unknown" && game.ContainerCount == 0)
         {
             _statusLabel.ForeColor = Palette.Warn;
-            _statusLabel.Text = "Assembly-CSharp.dll was not found under a Managed folder.";
+            _statusLabel.Text = "No Unity backend or containers found in this folder.";
             return;
         }
 
         _statusLabel.ForeColor = Palette.Accent;
-        _statusLabel.Text = "Ready: " + resolved.AssemblyPath;
+        _statusLabel.Text = game.Backend switch
+        {
+            "il2cpp" => "Ready: IL2CPP game" +
+                (game.MetadataVersion is int v ? $" (metadata v{v})" : "") +
+                " - " + game.Il2CppBinary,
+            "mono" => "Ready: Mono game - " + game.AssemblyPath,
+            _ => $"Ready: {game.ContainerCount} container(s) to unpack",
+        };
     }
 
     private async Task RunDumpAsync()
@@ -395,6 +432,10 @@ public sealed class MainForm : Form
         var runIl = _dumpIl.Checked;
         var runTypes = _dumpTypes.Checked;
         var runAssets = _dumpAssets.Checked;
+        var runIl2Cpp = _dumpIl2Cpp.Checked;
+        var runCpp2Il = _dumpCpp2Il.Checked;
+        var runAssetRipper = _dumpAssetRipper.Checked;
+        var bundleFilter = _filterText.Text.Trim();
 
         _runButton.Enabled = false;
         _browseButton.Enabled = false;
@@ -402,12 +443,16 @@ public sealed class MainForm : Form
         _dumpIl.Enabled = false;
         _dumpTypes.Enabled = false;
         _dumpAssets.Enabled = false;
+        _dumpIl2Cpp.Enabled = false;
+        _dumpCpp2Il.Enabled = false;
+        _dumpAssetRipper.Enabled = false;
+        _filterText.Enabled = false;
         _openOutputButton.Enabled = false;
         _logText.Clear();
 
         try
         {
-            if (!runCs && !runIl && !runTypes && !runAssets)
+            if (!runCs && !runIl && !runTypes && !runAssets && !runIl2Cpp && !runCpp2Il && !runAssetRipper)
             {
                 MessageBox.Show(this, "Select at least one dump option.", "Nothing selected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
@@ -428,12 +473,30 @@ public sealed class MainForm : Form
                 return;
             }
 
-            var resolved = ResolveUnityAssembly(selectedPath);
-            if (resolved == null)
+            var game = DetectGame(selectedPath);
+            var isIl2Cpp = game.Backend == "il2cpp";
+            var wantsCode = runCs || runIl || runTypes;
+            if (game.Backend == "unknown" && game.ContainerCount == 0)
             {
                 MessageBox.Show(this,
-                    "Could not find Managed\\Assembly-CSharp.dll.\n\nThis tool is meant for Unity games that include a GameName_Data\\Managed folder.",
+                    "No Unity backend found.\n\nExpected a Mono game (GameName_Data\\Managed\\Assembly-CSharp.dll), " +
+                    "an IL2CPP game (GameAssembly.dll + global-metadata.dat), or a folder containing containers (CPK/APK/OBB/ZIP).",
+                    "Unity game not found", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+            if (wantsCode && !isIl2Cpp && game.AssemblyPath == null)
+            {
+                MessageBox.Show(this,
+                    "C#/IL/type dumps need Managed\\Assembly-CSharp.dll (Mono) or an IL2CPP game. " +
+                    "Uncheck them or pick the game root folder.",
                     "Assembly not found", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+            if ((runIl2Cpp || runCpp2Il) && !isIl2Cpp)
+            {
+                MessageBox.Show(this,
+                    "IL2CPP options need GameAssembly.dll + global-metadata.dat. This game detected as: " + game.Backend,
+                    "Not an IL2CPP game", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
 
@@ -449,9 +512,17 @@ public sealed class MainForm : Form
             var outRoot = Path.Combine(Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\", dumpFolderName);
             _lastOutputFolder = outRoot;
 
-            AppendLog("Game data folder: " + resolved.DataFolder);
-            AppendLog("Managed folder: " + resolved.ManagedFolder);
-            AppendLog("Assembly: " + resolved.AssemblyPath);
+            AppendLog("Backend: " + game.Backend +
+                (game.MetadataVersion is int mv ? $" (metadata v{mv})" : ""));
+            AppendLog("Game data folder: " + (game.DataFolder ?? selectedPath));
+            if (game.AssemblyPath != null) AppendLog("Assembly: " + game.AssemblyPath);
+            if (isIl2Cpp)
+            {
+                AppendLog("IL2CPP binary: " + game.Il2CppBinary);
+                AppendLog("Metadata: " + game.MetadataPath);
+            }
+            if (game.ContainerCount > 0)
+                AppendLog($"Containers found: {game.ContainerCount} (unpacked during asset export)");
             AppendLog("Output: " + outRoot);
             AppendLog("ilspycmd: " + ilspy);
             AppendLog("");
@@ -460,6 +531,11 @@ public sealed class MainForm : Form
             AppendLog("  IL dump: " + YesNo(runIl));
             AppendLog("  Type list: " + YesNo(runTypes));
             AppendLog("  Export assets: " + YesNo(runAssets));
+            AppendLog("  IL2CPP dump: " + YesNo(runIl2Cpp));
+            AppendLog("  Cpp2IL recovered IL: " + YesNo(runCpp2Il));
+            AppendLog("  AssetRipper export: " + YesNo(runAssetRipper));
+            if (!string.IsNullOrWhiteSpace(bundleFilter))
+                AppendLog("  Bundle filter: " + bundleFilter);
             AppendLog("");
 
             Directory.CreateDirectory(outRoot);
@@ -471,12 +547,66 @@ public sealed class MainForm : Form
             AppendLog("Clean complete.");
             AppendLog("");
 
+            // For IL2CPP, code dumps run against Il2CppDumper's DummyDll output.
+            string? assemblyPath = game.AssemblyPath;
+            string? assemblyRefFolder = game.ManagedFolder;
+            if (isIl2Cpp && (runIl2Cpp || wantsCode))
+            {
+                var il2cppOut = Path.Combine(outRoot, KnownIl2CppFolderName);
+                DeleteFolderIfExists(il2cppOut);
+                Directory.CreateDirectory(il2cppOut);
+                AppendLog("Running Il2CppDumper (dump.cs + DummyDll)...");
+                var dumper = await EnsureToolAsync("Il2CppDumper", "Perfare/Il2CppDumper",
+                    asset => asset.StartsWith("Il2CppDumper-win-", StringComparison.OrdinalIgnoreCase)
+                             && asset.EndsWith(".zip", StringComparison.OrdinalIgnoreCase),
+                    "Il2CppDumper.exe");
+                PatchIl2CppDumperConfig(dumper);
+                await RunProcessAsync(dumper, new[] { game.Il2CppBinary!, game.MetadataPath!, il2cppOut });
+                if (!File.Exists(Path.Combine(il2cppOut, "dump.cs")))
+                    throw new InvalidOperationException(
+                        "Il2CppDumper finished without dump.cs. The metadata may be a newer version " +
+                        "than upstream supports (Unity 2022.2+); try Cpp2IL recovered IL instead.");
+                AppendLog("IL2CPP dump complete: " + il2cppOut);
+                AppendLog("");
+                var dummy = Path.Combine(il2cppOut, "DummyDll", "Assembly-CSharp.dll");
+                if (File.Exists(dummy))
+                {
+                    assemblyPath = dummy;
+                    assemblyRefFolder = Path.Combine(il2cppOut, "DummyDll");
+                }
+                else if (wantsCode)
+                {
+                    AppendLog("DummyDll Assembly-CSharp.dll not produced; skipping C#/IL/type dumps.");
+                    runCs = runIl = runTypes = false;
+                }
+            }
+
+            if (runCpp2Il)
+            {
+                var cpp2ilOut = Path.Combine(outRoot, KnownCpp2IlFolderName);
+                DeleteFolderIfExists(cpp2ilOut);
+                Directory.CreateDirectory(cpp2ilOut);
+                AppendLog("Running Cpp2IL (recovered IL)...");
+                var cpp2il = await EnsureToolAsync("Cpp2IL", "SamboyCoding/Cpp2IL",
+                    asset => asset.Contains("win", StringComparison.OrdinalIgnoreCase)
+                             && asset.EndsWith(".zip", StringComparison.OrdinalIgnoreCase),
+                    "Cpp2IL.exe", "Cpp2IL-Win.exe");
+                await RunProcessAsync(cpp2il, new[]
+                {
+                    "--game-path=" + selectedPath,
+                    "--output-as=dll_il_recovery",
+                    "--output-to=" + cpp2ilOut,
+                });
+                AppendLog("Cpp2IL complete: " + cpp2ilOut);
+                AppendLog("");
+            }
+
             if (runCs)
             {
                 var csOut = Path.Combine(outRoot, KnownCsFolderName);
                 Directory.CreateDirectory(csOut);
                 AppendLog("Decompiling full C# project...");
-                await RunProcessAsync(ilspy!, new[] { "-p", "--nested-directories", "-r", resolved.ManagedFolder, "-o", csOut, resolved.AssemblyPath });
+                await RunProcessAsync(ilspy!, new[] { "-p", "--nested-directories", "-r", assemblyRefFolder!, "-o", csOut, assemblyPath! });
                 AppendLog("C# project dump complete.");
                 AppendLog("");
             }
@@ -490,7 +620,7 @@ public sealed class MainForm : Form
                 var ilOut = Path.Combine(outRoot, KnownIlFolderName);
                 Directory.CreateDirectory(ilOut);
                 AppendLog("Dumping full IL...");
-                await RunProcessAsync(ilspy!, new[] { "-il", "-o", ilOut, resolved.AssemblyPath });
+                await RunProcessAsync(ilspy!, new[] { "-il", "-o", ilOut, assemblyPath! });
                 AppendLog("IL dump complete.");
                 AppendLog("");
             }
@@ -503,7 +633,7 @@ public sealed class MainForm : Form
             {
                 var typesOut = Path.Combine(outRoot, KnownTypesFileName);
                 AppendLog("Listing all types...");
-                var output = await RunProcessCaptureStdoutAsync(ilspy!, new[] { "-l", "cisd", resolved.AssemblyPath });
+                var output = await RunProcessCaptureStdoutAsync(ilspy!, new[] { "-l", "cisd", assemblyPath! });
                 await File.WriteAllTextAsync(typesOut, output, Encoding.UTF8);
                 AppendLog("Types list complete: " + typesOut);
                 AppendLog("");
@@ -529,14 +659,34 @@ public sealed class MainForm : Form
                     });
                     var python = Path.Combine(runtime, "python.exe");
                     var script = Path.Combine(runtime, "export_assets.py");
-                    AppendLog("Exporting Unity assets...");
-                    await RunProcessAsync(python, new[] { "-u", script, resolved.DataFolder, Path.Combine(outRoot, "Assets") });
+                    AppendLog("Exporting Unity assets (containers unpacked, GLB models included)...");
+                    var assetArgs = new List<string>
+                        { "-u", script, selectedPath, Path.Combine(outRoot, "Assets") };
+                    if (!string.IsNullOrWhiteSpace(bundleFilter))
+                    {
+                        assetArgs.Add("--filter");
+                        assetArgs.Add(bundleFilter);
+                    }
+                    await RunProcessAsync(python, assetArgs);
                 }
                 finally
                 {
                     try { Directory.Delete(runtime, true); }
                     catch (Exception ex) { AppendLog("Temporary runtime cleanup warning: " + ex.Message); }
                 }
+            }
+            if (runAssetRipper)
+            {
+                var ripperOut = Path.Combine(outRoot, KnownAssetRipperFolderName);
+                DeleteFolderIfExists(ripperOut);
+                Directory.CreateDirectory(ripperOut);
+                AppendLog("Running AssetRipper (primary content export)...");
+                var ripper = await EnsureToolAsync("AssetRipper", "AssetRipper/AssetRipper",
+                    asset => asset.Equals("AssetRipper_win_x64.zip", StringComparison.OrdinalIgnoreCase),
+                    "AssetRipper.GUI.Free.exe");
+                await RunAssetRipperAsync(ripper, game.DataFolder ?? selectedPath, ripperOut);
+                AppendLog("AssetRipper export complete: " + ripperOut);
+                AppendLog("");
             }
             AppendLog("Done.");
             _statusLabel.ForeColor = Palette.Accent;
@@ -559,12 +709,19 @@ public sealed class MainForm : Form
             _dumpIl.Enabled = true;
             _dumpTypes.Enabled = true;
             _dumpAssets.Enabled = true;
+            _dumpIl2Cpp.Enabled = true;
+            _dumpCpp2Il.Enabled = true;
+            _dumpAssetRipper.Enabled = true;
+            _filterText.Enabled = true;
         }
     }
 
     private const string KnownCsFolderName = "Assembly-CSharp_FULL_CS";
     private const string KnownIlFolderName = "Assembly-CSharp_FULL_IL";
     private const string KnownTypesFileName = "Assembly-CSharp_TYPES.txt";
+    private const string KnownIl2CppFolderName = "IL2CPP_Dump";
+    private const string KnownCpp2IlFolderName = "Cpp2IL_RecoveredIL";
+    private const string KnownAssetRipperFolderName = "AssetRipper_Export";
 
     private static string YesNo(bool value) => value ? "YES" : "NO";
 
@@ -617,13 +774,263 @@ public sealed class MainForm : Form
     {
         try
         {
-            return Directory.EnumerateDirectories(root, "*_Data", SearchOption.TopDirectoryOnly)
-                .FirstOrDefault(dataDir => File.Exists(Path.Combine(dataDir, "Managed", "Assembly-CSharp.dll")));
+            var dataFolders = Directory.EnumerateDirectories(root, "*_Data", SearchOption.TopDirectoryOnly).ToList();
+            return dataFolders.FirstOrDefault(dataDir =>
+                       File.Exists(Path.Combine(dataDir, "Managed", "Assembly-CSharp.dll"))
+                       || Directory.Exists(Path.Combine(dataDir, "il2cpp_data")))
+                   ?? dataFolders.FirstOrDefault();
         }
         catch
         {
             return null;
         }
+    }
+
+    // ------------------------------------------------------------ detection
+
+    private sealed record GameInfo(
+        string Backend, string? DataFolder, string? ManagedFolder,
+        string? AssemblyPath, string? Il2CppBinary, string? MetadataPath,
+        int? MetadataVersion, int ContainerCount);
+
+    private static GameInfo DetectGame(string selectedPath)
+    {
+        var root = Path.GetFullPath(selectedPath);
+        string? assembly = null, managed = null, dataFolder = null;
+        string? il2cppBinary = null, metadata = null;
+        int? metadataVersion = null;
+        var containers = 0;
+        var containerExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { ".cpk", ".apk", ".xapk", ".apks", ".aab", ".obb", ".ipa", ".zip", ".7z" };
+        var il2cppNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { "GameAssembly.dll", "GameAssembly.so", "GameAssembly.dylib",
+              "libil2cpp.so", "UnityFramework", "Il2CppUserAssemblies.prx" };
+
+        IEnumerable<string> Walk(string dir, int depth)
+        {
+            if (depth > 8) yield break;
+            string[] entries;
+            try { entries = Directory.GetFileSystemEntries(dir); }
+            catch { yield break; }
+            foreach (var entry in entries)
+            {
+                yield return entry;
+                if (Directory.Exists(entry))
+                    foreach (var nested in Walk(entry, depth + 1))
+                        yield return nested;
+            }
+        }
+
+        foreach (var entry in Walk(root, 0))
+        {
+            var name = Path.GetFileName(entry);
+            if (Directory.Exists(entry))
+            {
+                if (name.EndsWith("_Data", StringComparison.OrdinalIgnoreCase))
+                    dataFolder ??= entry;
+                continue;
+            }
+            if (name.Equals("Assembly-CSharp.dll", StringComparison.OrdinalIgnoreCase)
+                && Path.GetFileName(Path.GetDirectoryName(entry) ?? "")
+                    .Equals("Managed", StringComparison.OrdinalIgnoreCase))
+            {
+                assembly = entry;
+                managed = Path.GetDirectoryName(entry);
+                dataFolder ??= Path.GetDirectoryName(managed);
+            }
+            else if (name.Equals("global-metadata.dat", StringComparison.OrdinalIgnoreCase))
+            {
+                metadata = entry;
+                try
+                {
+                    using var fs = File.OpenRead(entry);
+                    var head = new byte[8];
+                    if (fs.Read(head, 0, 8) == 8
+                        && BitConverter.ToUInt32(head, 0) == 0xFAB11BAF)
+                        metadataVersion = (int)BitConverter.ToUInt32(head, 4);
+                }
+                catch { /* version stays unknown */ }
+            }
+            else if (il2cppNames.Contains(name)
+                     || name.EndsWith(".wasm", StringComparison.OrdinalIgnoreCase)
+                     || name.EndsWith(".nso", StringComparison.OrdinalIgnoreCase))
+            {
+                il2cppBinary ??= entry;
+            }
+            else if (containerExts.Contains(Path.GetExtension(entry)))
+            {
+                containers++;
+            }
+        }
+        if (dataFolder == null && new DirectoryInfo(root).Name
+                .EndsWith("_Data", StringComparison.OrdinalIgnoreCase))
+            dataFolder = root;
+
+        // IL2CPP pair wins over a Managed folder (stubs ship in IL2CPP builds).
+        var backend = il2cppBinary != null && metadata != null ? "il2cpp"
+            : assembly != null ? "mono" : "unknown";
+        return new GameInfo(backend, dataFolder, managed, assembly,
+            il2cppBinary, metadata, metadataVersion, containers);
+    }
+
+    // ------------------------------------------------------- external tools
+    // Il2CppDumper (MIT), Cpp2IL, and AssetRipper (GPL-3.0) run as separate
+    // processes. They are downloaded on demand from their official GitHub
+    // releases into %LOCALAPPDATA%\UniversalUnityAssemblyDumper\tools, or
+    // reused if already present there / beside this exe / on PATH.
+
+    private async Task<string> EnsureToolAsync(string toolName, string repo,
+        Func<string, bool> assetMatches, params string[] exeNames)
+    {
+        var toolsRoot = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "UniversalUnityAssemblyDumper", "tools", toolName);
+        string? FindExe(string folder)
+        {
+            if (!Directory.Exists(folder)) return null;
+            foreach (var exeName in exeNames)
+            {
+                var hit = Directory.EnumerateFiles(folder, exeName,
+                    SearchOption.AllDirectories).FirstOrDefault();
+                if (hit != null) return hit;
+            }
+            return null;
+        }
+
+        var existing = FindExe(toolsRoot)
+            ?? FindExe(Path.Combine(AppContext.BaseDirectory, "tools", toolName));
+        if (existing != null)
+        {
+            AppendLog($"{toolName}: {existing}");
+            return existing;
+        }
+        foreach (var exeName in exeNames)
+        {
+            var onPath = Environment.GetEnvironmentVariable("PATH")?
+                .Split(Path.PathSeparator)
+                .Select(dir => Path.Combine(dir, exeName))
+                .FirstOrDefault(File.Exists);
+            if (onPath != null)
+            {
+                AppendLog($"{toolName}: {onPath}");
+                return onPath;
+            }
+        }
+
+        AppendLog($"{toolName} not found; downloading latest release from github.com/{repo} ...");
+        using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("UniversalUnityAssemblyDumper");
+        var releaseJson = await http.GetStringAsync(
+            $"https://api.github.com/repos/{repo}/releases/latest");
+        using var doc = JsonDocument.Parse(releaseJson);
+        string? downloadUrl = null, assetName = null;
+        foreach (var asset in doc.RootElement.GetProperty("assets").EnumerateArray())
+        {
+            var name = asset.GetProperty("name").GetString() ?? "";
+            if (assetMatches(name))
+            {
+                assetName = name;
+                downloadUrl = asset.GetProperty("browser_download_url").GetString();
+                break;
+            }
+        }
+        if (downloadUrl == null)
+            throw new InvalidOperationException(
+                $"No matching {toolName} release asset found in {repo}. " +
+                $"Download it manually into {toolsRoot} and retry.");
+        AppendLog($"Downloading {assetName} ...");
+        Directory.CreateDirectory(toolsRoot);
+        var zipPath = Path.Combine(toolsRoot, assetName!);
+        await File.WriteAllBytesAsync(zipPath, await http.GetByteArrayAsync(downloadUrl));
+        ZipFile.ExtractToDirectory(zipPath, toolsRoot, overwriteFiles: true);
+        File.Delete(zipPath);
+        var exe = FindExe(toolsRoot)
+            ?? throw new InvalidOperationException(
+                $"{toolName} downloaded but {string.Join("/", exeNames)} not found inside {assetName}.");
+        AppendLog($"{toolName}: {exe}");
+        return exe;
+    }
+
+    private static void PatchIl2CppDumperConfig(string dumperExe)
+    {
+        // Without this, Il2CppDumper waits for a keypress when run unattended.
+        var config = Path.Combine(Path.GetDirectoryName(dumperExe)!, "config.json");
+        try
+        {
+            if (File.Exists(config))
+            {
+                var text = File.ReadAllText(config);
+                text = Regex.Replace(text, "\"RequireAnyKey\"\\s*:\\s*true",
+                    "\"RequireAnyKey\": false");
+                File.WriteAllText(config, text);
+            }
+        }
+        catch { /* dumper still runs; stdin is closed by RunProcessAsync */ }
+    }
+
+    private async Task RunAssetRipperAsync(string ripperExe, string loadPath, string outPath)
+    {
+        // AssetRipper has no export CLI: it is a local web GUI driven over
+        // loopback HTTP (--headless). Load, export primary content, reset.
+        var port = FreeTcpPort();
+        var psi = CreateProcessStartInfo(ripperExe,
+            new[] { "--headless", "--port", port.ToString() });
+        using var process = Process.Start(psi)
+            ?? throw new InvalidOperationException("Failed to start AssetRipper.");
+        var stdoutTask = ReadStreamToLogAsync(process.StandardOutput);
+        var stderrTask = ReadStreamToLogAsync(process.StandardError);
+        try
+        {
+            using var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+            var baseUrl = $"http://127.0.0.1:{port}";
+            var deadline = DateTime.UtcNow.AddMinutes(2);
+            while (true)
+            {
+                if (process.HasExited)
+                    throw new InvalidOperationException(
+                        $"AssetRipper exited early with code {process.ExitCode}.");
+                try
+                {
+                    using var probe = await http.GetAsync(baseUrl + "/");
+                    break;
+                }
+                catch (HttpRequestException)
+                {
+                    if (DateTime.UtcNow > deadline)
+                        throw new InvalidOperationException(
+                            "AssetRipper did not start its local server within 2 minutes.");
+                    await Task.Delay(500);
+                }
+            }
+            async Task Post(string route, Dictionary<string, string> fields)
+            {
+                AppendLog("AssetRipper " + route + " ...");
+                using var content = new FormUrlEncodedContent(fields);
+                using var response = await http.PostAsync(baseUrl + route, content);
+                if (!response.IsSuccessStatusCode)
+                    throw new InvalidOperationException(
+                        $"AssetRipper {route} failed: {(int)response.StatusCode} {response.ReasonPhrase}");
+            }
+            await Post("/LoadFolder", new() { ["Path"] = loadPath });
+            await Post("/Export/PrimaryContent",
+                new() { ["Path"] = outPath, ["CreateSubfolder"] = "false" });
+            try { await Post("/Reset", new()); } catch { /* shutting down anyway */ }
+        }
+        finally
+        {
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+            catch { /* already gone */ }
+            await Task.WhenAny(Task.WhenAll(stdoutTask, stderrTask), Task.Delay(2000));
+        }
+    }
+
+    private static int FreeTcpPort()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        return port;
     }
 
     private static string? LocateIlspyCmd()
@@ -687,6 +1094,7 @@ public sealed class MainForm : Form
     {
         var psi = CreateProcessStartInfo(fileName, args);
         using var process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start process: " + fileName);
+        process.StandardInput.Close();
 
         var stdoutTask = ReadStreamToLogAsync(process.StandardOutput);
         var stderrTask = ReadStreamToLogAsync(process.StandardError);
@@ -702,6 +1110,7 @@ public sealed class MainForm : Form
     {
         var psi = CreateProcessStartInfo(fileName, args);
         using var process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start process: " + fileName);
+        process.StandardInput.Close();
 
         var stdoutTask = process.StandardOutput.ReadToEndAsync();
         var stderrTask = ReadStreamToLogAsync(process.StandardError);
@@ -721,6 +1130,7 @@ public sealed class MainForm : Form
         var psi = new ProcessStartInfo
         {
             FileName = fileName,
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,

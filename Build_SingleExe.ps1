@@ -32,10 +32,11 @@ if ($LASTEXITCODE -ne 0) { throw "Python build dependencies installation failed.
 if ($LASTEXITCODE -ne 0) { throw "Python build backend import test failed." }
 # Embedded Python uses an isolated _pth file, so pip's temporary build environment
 # cannot reliably inject its setuptools path. Use the verified local backend.
-& $python -m pip install --disable-pip-version-check --no-warn-script-location --no-build-isolation "UnityPy>=1.20,<2"
-if ($LASTEXITCODE -ne 0) { throw "UnityPy installation failed." }
+& $python -m pip install --disable-pip-version-check --no-warn-script-location --no-build-isolation "UnityPy>=1.20,<2" "pygltflib>=1.16"
+if ($LASTEXITCODE -ne 0) { throw "UnityPy/pygltflib installation failed." }
 Copy-Item -Force (Join-Path $PSScriptRoot "export_assets.py") $stage
-& $python -c "import UnityPy; from PIL import Image; import export_assets; print('Embedded asset runtime import test passed')"
+Copy-Item -Recurse -Force (Join-Path $PSScriptRoot "extractor") (Join-Path $stage "extractor")
+& $python -c "import UnityPy, pygltflib; from PIL import Image; import export_assets; from extractor import cpk, containers, detect, glb_export; print('Embedded asset runtime import test passed')"
 if ($LASTEXITCODE -ne 0) { throw "Asset runtime import test failed." }
 # Zip using Python so all files, including hidden files, are included.
 & $python -c "import shutil,sys; shutil.make_archive(sys.argv[1], 'zip', sys.argv[2])" (Join-Path $obj "asset-runtime") $stage
