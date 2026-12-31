@@ -331,6 +331,10 @@ def _game_object_name(transform):
     return getattr(go, "m_Name", "") or "node"
 
 
+def _prop_name(name):
+    return getattr(name, "name", None) or str(name)
+
+
 def _material_data(material, cache):
     key = id(material)
     if key in cache:
@@ -339,11 +343,11 @@ def _material_data(material, cache):
     props = getattr(material, "m_SavedProperties", None)
     if props is not None:
         for name, color in getattr(props, "m_Colors", []) or []:
-            if str(name) in ("_Color", "_BaseColor", "_MainColor"):
+            if _prop_name(name) in ("_Color", "_BaseColor", "_MainColor"):
                 data.base_color = (color.r, color.g, color.b, color.a)
         tex_envs = {}
         for name, env in getattr(props, "m_TexEnvs", []) or []:
-            tex_envs[str(name)] = env
+            tex_envs[_prop_name(name)] = env
         for wanted in ("_MainTex", "_BaseMap", "_BaseColorMap", "_Diffuse"):
             env = tex_envs.get(wanted)
             if env is not None and getattr(env, "m_Texture", None) is not None:
@@ -355,9 +359,9 @@ def _material_data(material, cache):
                     data.texture_png = out.getvalue()
                     break
         for name, value in getattr(props, "m_Floats", []) or []:
-            if str(name) == "_Metallic":
+            if _prop_name(name) == "_Metallic":
                 data.metallic = float(value)
-            elif str(name) in ("_Glossiness", "_Smoothness"):
+            elif _prop_name(name) in ("_Glossiness", "_Smoothness"):
                 data.roughness = max(0.0, min(1.0, 1.0 - float(value)))
     cache[key] = data
     return data
@@ -382,10 +386,11 @@ def _mesh_data(mesh, material_indices):
     if handler.m_Tangents:
         data.tangents = [flip_tangent(tuple(t[:4])) for t in handler.m_Tangents]
     if handler.m_BoneIndices and handler.m_BoneWeights:
-        data.joints = [tuple(int(i) for i in idx[:4]) for idx in handler.m_BoneIndices]
+        data.joints = [tuple(int(i) for i in (list(idx[:4]) + [0, 0, 0, 0])[:4])
+                       for idx in handler.m_BoneIndices]
         data.weights = []
         for w in handler.m_BoneWeights:
-            row = [max(0.0, float(x)) for x in w[:4]]
+            row = [max(0.0, float(x)) for x in (list(w[:4]) + [0, 0, 0, 0])[:4]]
             total = sum(row)
             if total > 0:
                 row = [x / total for x in row]
@@ -471,9 +476,8 @@ def export_renderer_glb(renderer, animation_clips=(), mesh=None):
     bone_transforms = []
     if is_skinned:
         for pptr in renderer.m_Bones or []:
-            bone = _read(pptr)
-            if bone is not None:
-                bone_transforms.append(bone)
+            bone = _read(pptr) if getattr(pptr, "m_PathID", 0) else None
+            bone_transforms.append(bone)  # None keeps joint indices aligned
     # Include ancestors of every bone plus full descendant chains so the
     # skeleton is complete even if some bones are not in m_Bones.
     all_transforms = {}
@@ -501,7 +505,8 @@ def export_renderer_glb(renderer, animation_clips=(), mesh=None):
                 walk_down(child)
 
     for bone in bone_transforms:
-        walk_up(bone)
+        if bone is not None:
+            walk_up(bone)
     if owner_transform is not None:
         walk_up(owner_transform)
     roots = [t for t in all_transforms.values()
@@ -547,7 +552,13 @@ def export_renderer_glb(renderer, animation_clips=(), mesh=None):
 
     skins = []
     if is_skinned and bone_transforms:
-        joints = [ensure_transform(b) for b in bone_transforms]
+        joints = []
+        for bone in bone_transforms:
+            if bone is not None:
+                joints.append(ensure_transform(bone))
+            else:
+                joints.append(len(nodes))
+                nodes.append(NodeData(name="null_bone"))
         bind_poses = getattr(mesh, "m_BindPose", []) or []
         inverse_bind = []
         for i in range(len(joints)):
@@ -608,8 +619,8 @@ def _animation_data(clip, node_by_path):
     anim = AnimationData(name=getattr(clip, "m_Name", "") or "animation")
     if getattr(clip, "m_MuscleClip", None) is not None:
         warnings.append(
-            f"{anim.name}: humanoid muscle clip -- curves are not exported "
-            "(use AssetRipper project export for humanoid animation)")
+            f"{anim.name}: Mecanim clip (generic/humanoid muscle data) -- "
+            "curves are not exported (use AssetRipper project export)")
         return anim, warnings
     if getattr(clip, "m_CompressedRotationCurves", None):
         warnings.append(

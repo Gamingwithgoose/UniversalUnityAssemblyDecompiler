@@ -32,7 +32,7 @@ if ($LASTEXITCODE -ne 0) { throw "Python build dependencies installation failed.
 if ($LASTEXITCODE -ne 0) { throw "Python build backend import test failed." }
 # Embedded Python uses an isolated _pth file, so pip's temporary build environment
 # cannot reliably inject its setuptools path. Use the verified local backend.
-& $python -m pip install --disable-pip-version-check --no-warn-script-location --no-build-isolation "UnityPy>=1.20,<2" "pygltflib>=1.16"
+& $python -m pip install --disable-pip-version-check --no-warn-script-location --no-build-isolation "UnityPy>=1.20,<1.27" "pygltflib>=1.16"
 if ($LASTEXITCODE -ne 0) { throw "UnityPy/pygltflib installation failed." }
 Copy-Item -Force (Join-Path $PSScriptRoot "export_assets.py") $stage
 Copy-Item -Recurse -Force (Join-Path $PSScriptRoot "extractor") (Join-Path $stage "extractor")

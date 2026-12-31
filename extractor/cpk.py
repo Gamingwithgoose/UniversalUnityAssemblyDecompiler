@@ -24,7 +24,7 @@ import pathlib
 import struct
 
 _TYPE_FMT = {0: ">B", 1: ">b", 2: ">H", 3: ">h", 4: ">I", 5: ">i",
-             6: ">Q", 7: ">q", 8: ">f"}
+             6: ">Q", 7: ">q", 8: ">f", 9: ">d"}
 
 
 def _unmask(data: bytes) -> bytes:
@@ -193,9 +193,9 @@ def list_entries(path):
             raise ValueError(f"{path.name}: expected TOC packet, got {magic!r}")
         _name, rows = parse_utf(payload)
 
-    base = min(toc_offset, content_offset) if content_offset else toc_offset
-    if base == toc_offset and toc_offset > 0x800:
-        base = 0x800
+    # base = min(ContentOffset, min(TocOffset, 0x800)); the cap matters
+    # for CPKs with the TOC at end-of-file.
+    base = min(content_offset, min(toc_offset, 0x800)) if content_offset else toc_offset
     entries = []
     for row in rows:
         entries.append({
